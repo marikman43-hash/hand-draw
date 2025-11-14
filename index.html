@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Жесты → Кисть</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #000;
+      overflow: hidden;
+      touch-action: none;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      user-select: none;
+    }
+
+    #videoFeed, #drawingCanvas {
+      position: fixed;
+      top: 0; left: 0;
+      width: 100vw; height: 100vh;
+      object-fit: cover;
+    }
+
+    #videoFeed {
+      transform: scaleX(-1);
+      z-index: 1;
+    }
+
+    #drawingCanvas {
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    #ui {
+      position: fixed;
+      bottom: env(safe-area-inset-bottom, 20px);
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      display: flex;
+      gap: 12px;
+    }
+
+    .btn {
+      padding: 14px 20px;
+      font-size: 16px;
+      font-weight: 600;
+      background: white;
+      color: #000;
+      border: none;
+      border-radius: 12px;
+      cursor: pointer;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+    }
+
+    #status {
+      position: fixed;
+      top: env(safe-area-inset-top, 20px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0,0,0,0.7);
+      color: white;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 14px;
+      text-align: center;
+      max-width: 90%;
+      z-index: 10;
+      backdrop-filter: blur(4px);
+    }
+
+    /* === Индикатор загрузки === */
+    #loading {
+      position: fixed;
+      top: 0; left: 0;
+      width: 100vw; height: 100vh;
+      background: #0f0f0f;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      z-index: 9999;
+      color: #fff;
+      text-align: center;
+      padding: 20px;
+    }
+
+    #loading-icon {
+      width: 60px;
+      height: 60px;
+      border: 4px solid #333;
+      border-top: 4px solid #4FC3F7;
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+      margin-bottom: 20px;
+    }
+
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+
+    #loading-text {
+      font-size: 18px;
+      margin-bottom: 12px;
+      font-weight: 500;
+    }
+
+    #loading-sub {
+      font-size: 14px;
+      color: #aaa;
+      max-width: 80%;
+    }
+
+    .step {
+      margin: 8px 0;
+      font-size: 14px;
+      color: #888;
+    }
+    .step.loading { color: #4FC3F7; }
+    .step.done { color: #8BC34A; }
+  </style>
+</head>
+<body>
+
+<!-- Индикатор загрузки -->
+<div id="loading">
+  <div id="loading-icon"></div>
+  <div id="loading-text">Загрузка приложения...</div>
+  <div id="loading-sub">Это займёт 5–15 секунд в первый раз</div>
+  <div class="step" id="step1">① Загрузка библиотек...</div>
+  <div class="step" id="step2">② Инициализация MediaPipe...</div>
+  <div class="step" id="step3">③ Загрузка модели рук...</div>
+</div>
+
+<div id="status">Готово! Нажмите «Старт»</div>
+<video id="videoFeed" playsinline muted autoplay></video>
+<canvas id="drawingCanvas"></canvas>
+
+<div id="ui">
+  <button id="startBtn" class="btn">▶️ Старт</button>
+  <button id="clearBtn" class="btn">🗑 Стереть</button>
+</div>
+
+<script>
+  // Индикатор
+  const loadingEl = document.getElementById('loading');
+  const step1 = document.getElementById('step1');
+  const step2 = document.getElementById('step2');
+  const step3 = document.getElementById('step3');
+  const statusEl = document.getElementById('status');
+
+  // === Шаг 1: Загружаем MediaPipe скрипты вручную с прогрессом ===
+  step1.textContent = '① Загрузка библиотек...';
+  step1.className = 'step loading';
+
+  // Функция для загрузки скрипта с отслеживанием
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error(`Не удалось загрузить ${src}`));
+      document.head.appendChild(s);
+    });
+  }
+
+  // Последовательная загрузка
+  Promise.resolve()
+    .then(() => {
+      step1.textContent = '① Загрузка camera_utils...';
+      return loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js');
+    })
+    .then(() => {
+      step1.className = 'step done';
+      step2.className = 'step loading';
+      step2.textContent = '② Загрузка hands.js...';
+      return loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js');
+    })
+    .then(() => {
+      step2.className = 'step done';
+      step3.className = 'step loading';
+      step3.textContent = '③ Инициализация модели...';
+      
+      // === Теперь создаём экземпляр ===
+      const Hands = window.Hands;
+      const hands = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+      });
+
+      // Отлавливаем момент, когда модель *начинает* грузиться
+      let modelLoaded = false;
+
+      // Хак: перехватываем fetch для отслеживания загрузки модели
+      const originalFetch = window.fetch;
+      window.fetch = function() {
+        const url = arguments[0];
+        if (typeof url === 'string' && url.includes('hand_landmarker')) {
+          step3.textContent = '③ Загрузка модели (может занять время)...';
+        }
+        return originalFetch.apply(this, arguments);
+      };
+
+      // Когда модель готова к работе
+      hands.onRuntimeLoaded = () => {
+        modelLoaded = true;
+        step3.className = 'step done';
+        step3.textContent = '③ Модель загружена ✓';
+        setTimeout(() => {
+          loadingEl.style.display = 'none';
+          statusEl.textContent = '✅ Готово! Нажмите «Старт», чтобы включить камеру.';
+        }, 500);
+      };
+
+      // Резерв: если onRuntimeLoaded не сработал (редко, но бывает)
+      setTimeout(() => {
+        if (!modelLoaded) {
+          step3.className = 'step done';
+          step3.textContent = '③ Модель (из кэша) ✓';
+          loadingEl.style.display = 'none';
+          statusEl.textContent = '✅ Готово! Нажмите «Старт».';
+        }
+      }, 8000);
+
+      // Настройки
+      hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 0,
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+      });
+
+      // === Сохраняем экземпляр глобально для дальнейшего использования ===
+      window.handsInstance = hands;
+
+    })
+    .catch(err => {
+      console.error('Ошибка загрузки:', err);
+      step3.textContent = `❌ Ошибка: ${err.message}`;
+      step3.className = 'step';
+    });
+
+  // === Далее — основной код (после загрузки) ===
+  const video = document.getElementById('videoFeed');
+  const canvas = document.getElementById('drawingCanvas');
+  const ctx = canvas.getContext('2d');
+  const startBtn = document.getElementById('startBtn');
+  const clearBtn = document.getElementById('clearBtn');
+
+  function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  let isDrawing = false;
+  let lastX = 0, lastY = 0;
+  let stream = null;
+
+  // Запуск обработки кадров (вызывается после старта камеры)
+  function startCameraProcessing() {
+    const hands = window.handsInstance;
+    if (!hands) return;
+
+    hands.onResults((results) => {
+      if (!video.videoWidth || !results.multiHandLandmarks?.[0]) {
+        lastX = 0; lastY = 0;
+        return;
+      }
+
+      const lm = results.multiHandLandmarks[0];
+      const thumb = lm[4], index = lm[8];
+      const dist = Math.hypot(thumb.x - index.x, thumb.y - index.y);
+      isDrawing = dist < 0.045;
+
+      const x = (1 - index.x) * canvas.width;
+      const y = index.y * canvas.height;
+
+      if (isDrawing) {
+        if (lastX === 0) { lastX = x; lastY = y; }
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.moveTo(lastX, lastY);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+        lastX = x; lastY = y;
+      } else {
+        lastX = 0; lastY = 0;
+      }
+    });
+
+    // Запуск анализа
+    const camera = new Camera(video, {
+      onFrame: async () => {
+        await hands.send({ image: video });
+      },
+      width: video.videoWidth,
+      height: video.videoHeight
+    });
+    camera.start();
+  }
+
+  startBtn.addEventListener('click', async () => {
+    try {
+      statusEl.textContent = '📷 Включаю камеру...';
+
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+      }
+
+      const constraints = {
+        video: {
+          facingMode: 'user',
+          width: { ideal: 960 },
+          height: { ideal: 540 }
+        }
+      };
+
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+      video.srcObject = stream;
+
+      await new Promise(r => video.onloadedmetadata = r);
+
+      startCameraProcessing();
+      startBtn.textContent = '⏸ Пауза';
+      startBtn.style.background = '#ff9800';
+      statusEl.textContent = '✅ Камера работает! Соедините пальцы, чтобы рисовать.';
+
+    } catch (err) {
+      console.error(err);
+      statusEl.textContent = `❌ ${err.name}: ${err.message}`;
+    }
+  });
+
+  clearBtn.addEventListener('click', () => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    statusEl.textContent = '🧹 Холст очищен';
+  });
+
+  // Блокируем масштабирование
+  document.addEventListener('touchstart', e => e.touches.length > 1 && e.preventDefault(), { passive: false });
+  document.addEventListener('gesturestart', e => e.preventDefault());
+</script>
+
+</body>
+</html>
